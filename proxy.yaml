@@ -1,0 +1,12 @@
+model_list:
+  - model_name: lab
+    litellm_params:
+      model: ollama_chat/qwen3:4b
+      api_base: http://ollama:11434
+      think: false
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
+litellm_settings:
+  max_budget: 2
+  budget_duration: 30d

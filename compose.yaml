@@ -1,0 +1,78 @@
+services:
+  ollama:
+    networks: [backend]
+    image: ollama/ollama:latest
+    volumes: [models:/root/.ollama, /usr/lib/wsl/lib:/usr/lib/wsl/lib:ro]
+    environment:
+      LD_LIBRARY_PATH: /usr/lib/wsl/lib:/usr/lib/x86_64-linux-gnu
+      OLLAMA_CONTEXT_LENGTH: 8192
+      OLLAMA_NUM_PARALLEL: 1
+      OLLAMA_NO_CLOUD: "true"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+  app:
+    build: .
+    environment:
+      LAB_DB: /data/lab.db
+      LAB_KEY: ${LAB_KEY:?set LAB_KEY}
+      CONTEXT_LIMIT: ${CONTEXT_LIMIT:-6000}
+      TELEGRAM_TOKEN: ${TELEGRAM_TOKEN:-}
+      TELEGRAM_USER_ID: ${TELEGRAM_USER_ID:-}
+      TELEGRAM_ALLOWED_IDS: ${TELEGRAM_ALLOWED_IDS:-}
+      ICS_URL: ${ICS_URL:-}
+      MCP_COMMAND: ${MCP_COMMAND:-python github_server.py}
+    volumes: [state:/data]
+    networks: [backend,box]
+    depends_on: [sandbox,proxy]
+  sandbox:
+    build:
+      context: .
+      dockerfile: Sandbox.Dockerfile
+    volumes: [./demo:/workspace]
+    networks: [box]
+    read_only: true
+    tmpfs: [/tmp:size=32m]
+    environment:
+      HOME: /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.5
+  proxy:
+    networks: [backend]
+    image: ghcr.io/berriai/litellm:main-stable
+    command: ["--config","/config.yaml","--port","4000"]
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY}
+      DATABASE_URL: postgresql://proxy:${DB_PASSWORD:?set DB_PASSWORD}@db:5432/proxy
+    volumes: [./proxy.yaml:/config.yaml:ro]
+    ports: ["127.0.0.1:4000:4000"]
+    depends_on:
+      ollama: {condition: service_started}
+      db: {condition: service_healthy}
+  db:
+    networks: [backend]
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: proxy
+      POSTGRES_USER: proxy
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes: [pg:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U proxy"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+networks:
+  backend: {}
+  box: {internal: true}
+volumes:
+  models: {}
+  pg: {}
+  state: {}

@@ -1,0 +1,8 @@
+requests>=2.32,<3
+mcp>=1.12,<2
+icalendar>=6,<7
+recurring-ical-events>=3,<4
+scikit-learn>=1.5,<2
+tzdata
+PyYAML>=6,<7
+python-dotenv>=1,<2
