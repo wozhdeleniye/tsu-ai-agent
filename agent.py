@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import os
 import shlex
 import sqlite3
@@ -83,30 +84,45 @@ specs={
     "calendar":("Ближайшие события календаря","")
 }
 
-MODEL_MAX_TOKENS = 256
+MODEL_MAX_TOKENS = 1024
+THINK_MAX_TOKENS = 1536
+THINK_MARKER = re.compile(r"(?<!\w)!think\b", re.IGNORECASE)
 
-def model(messages,tools=None):
+def model(messages,tools=None,*,thinking=False):
     messages = [dict(message) for message in messages]
+    mode = "/think" if thinking else "Дай готовый ответ. Когда нужен инструмент, вызови его."
     if messages[0]["role"] == "system":
-        messages[0]["content"] = "/no_think\n" + messages[0]["content"]
+        messages[0]["content"] = mode + "\n" + messages[0]["content"]
     else:
-        messages.insert(0, {"role":"system","content":"/no_think"})
-    body=dict(model="lab",messages=messages,max_tokens=MODEL_MAX_TOKENS,reasoning_effort="none")
+        messages.insert(0, {"role":"system","content":mode})
+    body=dict(model="lab-think" if thinking else "lab",messages=messages,
+              max_tokens=THINK_MAX_TOKENS if thinking else MODEL_MAX_TOKENS)
+    if thinking:
+        body["reasoning_effort"] = "medium"
     if tools:
         body["tools"]=tools
     r=requests.post(env("GATEWAY_URL","http://proxy:4000")+"/v1/chat/completions",
-        headers={"Authorization":"Bearer "+env("LAB_KEY")},json=body,timeout=180)
+        headers={"Authorization":"Bearer "+env("LAB_KEY")},json=body,timeout=480 if thinking else 180)
     if not r.ok:
         raise RuntimeError(f"LiteLLM {r.status_code}: {r.text[:500]}")
     choice = r.json()["choices"][0]
     message = choice["message"]
     if choice.get("finish_reason") == "length" and not message.get("tool_calls"):
         raise ValueError("Qwen исчерпала лимит токенов до завершения ответа.")
-    if isinstance(message.get("content"), str) and "</think>" in message["content"]:
-        message["content"] = message["content"].rsplit("</think>", 1)[1].strip()
+    if isinstance(message.get("content"), str):
+        content = message["content"].lstrip()
+        if content.startswith("<think>") or ("</think>" in content and "<think>" not in content):
+            message["content"] = content.partition("</think>")[2].strip()
+    message.pop("reasoning_content", None)
+    message.pop("thinking", None)
     return message
 
 async def answer(c,prompt,mcp,remote):
+    prompt, markers = THINK_MARKER.subn("", prompt)
+    prompt = prompt.strip()
+    thinking = bool(markers)
+    if not prompt:
+        return "Добавьте вопрос после !think."
     dialog=int(setting(c,"dialog","1"))
     if prompt.strip()=="/new":
         put(c,"dialog",str(dialog+1))
@@ -127,7 +143,7 @@ async def answer(c,prompt,mcp,remote):
             for _,raw in rows:
                 msgs.extend(json.loads(raw))
             msgs.extend(turn)
-            size=len(json.dumps([msgs,tools],ensure_ascii=False).encode())//2+MODEL_MAX_TOKENS
+            size=len(json.dumps([msgs,tools],ensure_ascii=False).encode())//2+(THINK_MAX_TOKENS if thinking else MODEL_MAX_TOKENS)
             if size<=int(env("CONTEXT_LIMIT","6000")):
                 break
             if not rows:
@@ -136,7 +152,7 @@ async def answer(c,prompt,mcp,remote):
             summary=model([{"role":"system","content":"Сожми предыдущий диалог, сохрани имена файлов и решения."},{"role":"user","content":summary+"\n"+raw}])["content"]
             put(c,key,json.dumps([cutoff,summary]))
             print("compaction",dialog,cutoff,flush=True)
-        msg=model(msgs,tools)
+        msg=model(msgs,tools,thinking=thinking)
         turn.append({k:msg[k] for k in ("role","content","tool_calls") if k in msg})
         if not msg.get("tool_calls"):
             if not msg.get("content"):
